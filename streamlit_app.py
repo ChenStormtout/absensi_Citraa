@@ -1,182 +1,145 @@
+"""Absensi pengenalan wajah (Streamlit).  Jalankan:
+
+    set ABSENSI_ADMIN_PIN=123456          (Windows)   |   export ABSENSI_ADMIN_PIN=123456
+    streamlit run streamlit_app.py
+
+Pemrosesan wajah berjalan di worker.py (subproses) agar crash dlib tidak menjatuhkan server.
+"""
+import csv
+import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
-from threading import Lock
+from pathlib import Path
 
 import streamlit as st
 
+import config
+from profiles import APP_PROFILES, DEFAULT_PROFILE, PROFILES
 
-@st.cache_resource
-def photo_request_lock():
-    return Lock()
+WORKER = Path(__file__).with_name("worker.py")
+MAX_PHOTO_BYTES = 8 * 1024 * 1024
+REG_STEPS = ["Hadap lurus ke kamera", "Sedikit menoleh ke kiri", "Sedikit menoleh ke kanan"]
+
+st.set_page_config(page_title="Absensi Wajah", page_icon="🧑‍🎓", layout="centered")
 
 
-def submit_photo(photo_bytes, action, nim="", name="", pin=""):
-    request = json.dumps({"action": action, "nim": nim, "name": name, "pin": pin}).encode("utf-8")
-    worker_path = Path(__file__).with_name("face_worker.py")
+def call_worker(request, photos):
+    if any(len(p) > MAX_PHOTO_BYTES for p in photos):
+        return {"status": "error", "message": "Foto terlalu besar. Ambil ulang dengan resolusi lebih kecil."}
+    req = dict(request, sizes=[len(p) for p in photos])
     try:
-        with photo_request_lock():
-            completed = subprocess.run(
-                [sys.executable, "-B", str(worker_path)],
-                input=request + b"\n" + photo_bytes,
-                capture_output=True,
-                timeout=45,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            )
-        if completed.returncode:
-            print(f"[FACE WORKER] Proses berhenti dengan kode {completed.returncode:#x}.", flush=True)
-            return "error", "Pemeriksaan wajah terhenti. Coba lagi dengan foto baru."
-        return json.loads(completed.stdout)
+        proc = subprocess.run([sys.executable, str(WORKER)], input=json.dumps(req).encode() + b"\n" + b"".join(photos),
+                              capture_output=True, timeout=180, cwd=str(WORKER.parent), env=os.environ.copy())
     except subprocess.TimeoutExpired:
-        return "error", "Pemeriksaan wajah terlalu lama. Silakan coba lagi."
-    except (OSError, ValueError):
-        return "error", "Pemeriksaan wajah tidak dapat dijalankan. Silakan coba lagi."
+        return {"status": "error", "message": "Pemrosesan terlalu lama. Coba lagi."}
+    lines = proc.stdout.decode("utf-8", "replace").strip().splitlines()
+    try:
+        return json.loads(lines[-1])
+    except (IndexError, ValueError):
+        return {"status": "error", "message": "Pemrosesan gagal (worker berhenti tak terduga). Periksa instalasi dlib/face_recognition."}
 
 
-def clear_result():
-    st.session_state.pop("photo_result", None)
+def show_result(r):
+    kind = {"success": st.success, "info": st.info, "warning": st.warning, "error": st.error, "review": st.warning}
+    kind.get(r.get("status"), st.info)(r.get("message", ""))
+    if r.get("status") in ("success", "info") and r.get("name"):
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Nama", r["name"])
+        c2.metric("NIM", r["nim"])
+        c3.metric("Waktu", r.get("waktu", "-").split(" ")[-1])
 
 
-st.set_page_config(page_title="Absensi Wajah", page_icon="📷", layout="wide")
-st.html("""
-<style>
-.stApp, .stApp button, .stApp [data-testid="stHeading"] h3 {
-    font-family: "Segoe UI", system-ui, sans-serif;
-}
-.stApp .block-container {
-    max-width: 1120px;
-    padding-top: 4.25rem;
-    padding-bottom: 3rem;
-}
-.attendance-banner {
-    background: linear-gradient(112deg, #102b3d 0%, #143c4b 66%, #0a605b 100%);
-    color: #fff;
-    border-radius: 20px;
-    padding: clamp(1.5rem, 5vw, 3.25rem);
-    margin-bottom: 0.45rem;
-}
-.attendance-banner .course {
-    color: #a9eada;
-    font-size: 0.875rem;
-    font-weight: 700;
-    letter-spacing: 0.11em;
-    text-transform: uppercase;
-}
-.attendance-banner h1 {
-    color: #fff;
-    font-size: clamp(2.5rem, 6vw, 4rem);
-    letter-spacing: -0.045em;
-    line-height: 1.05;
-    margin: 0.5rem 0 0.65rem;
-    padding: 0;
-}
-.attendance-banner p {
-    color: #e1eff2;
-    font-size: 1.05rem;
-    margin: 0;
-}
-.st-key-camera_panel, .st-key-status_panel, .st-key-instructions_panel {
-    background: #fff;
-    border-radius: 16px;
-}
-[data-testid="stHeading"] h3 {
-    font-size: 1.3rem;
-    letter-spacing: -0.025em;
-}
-@media (max-width: 640px) {
-    .stApp .block-container { padding-top: 3.25rem; }
-}
-</style>
-<header class="attendance-banner">
-    <div class="course">Pengolahan Citra Digital · 2026</div>
-    <h1>Absensi Wajah</h1>
-    <p>Gunakan kamera untuk mencatat kehadiran atau mendaftarkan wajah.</p>
-</header>
-""")
+profile_name = os.environ.get("ABSENSI_PROFILE") or DEFAULT_PROFILE
+if profile_name not in APP_PROFILES:
+    profile_name = DEFAULT_PROFILE
+prof = PROFILES[profile_name]
 
-mode = st.radio(
-    "Pilih layanan",
-    ["Catat kehadiran", "Daftar wajah"],
-    horizontal=True,
-    on_change=clear_result,
-)
-registering = mode == "Daftar wajah"
-action = "register" if registering else "attendance"
-camera_column, status_column = st.columns([3, 2], gap="medium")
+st.title("Absensi Wajah")
+st.caption(f"Profil pengenalan: **{prof.name}** · threshold {prof.threshold:.2f} · margin {prof.margin:.2f} · "
+           f"{'dua pandangan (mentah + CLAHE)' if prof.dual_view else 'satu pandangan'}")
+if not os.environ.get("ABSENSI_ADMIN_PIN"):
+    st.warning("PIN petugas belum diatur di server (ABSENSI_ADMIN_PIN). Pendaftaran dan rekap dinonaktifkan.")
 
-with camera_column, st.container(border=True, key="camera_panel"):
-    st.subheader("Pendaftaran wajah" if registering else "Kamera absensi", anchor=False)
-    nim = name = ""
-    if registering:
-        nim = st.text_input("NIM", max_chars=40, on_change=clear_result).strip()
-        name = st.text_input("Nama lengkap", max_chars=100, on_change=clear_result).strip()
-    if registering:
-        st.markdown("Klik **Take Photo** untuk mengambil foto baru khusus pendaftaran.")
+tab_att, tab_reg, tab_rekap = st.tabs(["Catat kehadiran", "Daftar wajah (petugas)", "Rekap"])
+
+# ----------------------------------------------------------------- absen
+with tab_att:
+    st.write("Hadap kamera dengan wajah lurus, cahaya cukup, dan hanya satu orang di dalam bingkai.")
+    photo = st.camera_input("Ambil foto wajah", key="att_cam")
+    if photo is not None and st.button("Catat kehadiran", type="primary", key="att_go"):
+        with st.spinner("Memproses wajah..."):
+            st.session_state.att_photo = photo.getvalue()
+            st.session_state.att_result = call_worker({"action": "attend", "profile": profile_name}, [photo.getvalue()])
+    res = st.session_state.get("att_result")
+    if res:
+        show_result(res)
+        if res.get("status") == "review":
+            with st.form("review_form"):
+                st.caption("Khusus petugas: periksa identitas peserta secara langsung.")
+                pin = st.text_input("PIN petugas", type="password")
+                nim = st.text_input("NIM peserta")
+                if st.form_submit_button("Verifikasi petugas"):
+                    with st.spinner("Memverifikasi..."):
+                        st.session_state.att_result = call_worker(
+                            {"action": "attend", "profile": profile_name, "pin": pin, "nim": nim},
+                            [st.session_state.att_photo])
+                    st.rerun()
+
+# --------------------------------------------------------------- daftar
+with tab_reg:
+    st.write(f"Pendaftaran memakai **{config.REG_PHOTOS} foto** (lurus, kiri, kanan) agar pengenalan lebih akurat. "
+             "Hanya petugas yang dapat mendaftarkan wajah.")
+    c1, c2, c3 = st.columns(3)
+    reg_nim = c1.text_input("NIM", key="reg_nim")
+    reg_name = c2.text_input("Nama", key="reg_name")
+    reg_pin = c3.text_input("PIN petugas", type="password", key="reg_pin")
+    photos = st.session_state.setdefault("reg_photos", [])
+    step = len(photos)
+    if step < config.REG_PHOTOS:
+        st.subheader(f"Foto {step + 1} dari {config.REG_PHOTOS}: {REG_STEPS[step]}")
+        shot = st.camera_input("Ambil foto", key=f"reg_cam_{step}")
+        if shot is not None:
+            photos.append(shot.getvalue())
+            st.rerun()
     else:
-        st.markdown("Izinkan akses kamera, lalu klik **Take Photo** untuk mengambil foto.")
-    photo = st.camera_input(
-        "Foto wajah",
-        key="registration_photo" if registering else "attendance_photo",
-        label_visibility="collapsed",
-        on_change=clear_result,
-    )
-    if st.button(
-        "Simpan pendaftaran" if registering else "Catat kehadiran",
-        type="primary",
-        use_container_width=True,
-        disabled=photo is None or (registering and (not nim or not name)),
-    ):
-        with st.spinner("Memeriksa wajah…"):
-            st.session_state.photo_result = submit_photo(photo.getvalue(), action, nim, name)
+        cols = st.columns(config.REG_PHOTOS)
+        for col, p, label in zip(cols, photos, REG_STEPS):
+            col.image(p, caption=label)
+        b1, b2 = st.columns(2)
+        if b1.button("Daftarkan", type="primary", key="reg_go"):
+            with st.spinner("Memeriksa kualitas foto dan mendaftarkan..."):
+                r = call_worker({"action": "register", "profile": profile_name, "nim": reg_nim,
+                                 "name": reg_name, "pin": reg_pin}, photos)
+            st.session_state.reg_result = r
+            if r.get("status") == "success":
+                st.session_state.reg_photos = []
+        if b2.button("Ulangi foto", key="reg_reset"):
+            st.session_state.reg_photos = []
+            st.session_state.pop("reg_result", None)
+            st.rerun()
+    if st.session_state.get("reg_result"):
+        show_result(st.session_state.reg_result)
 
-with status_column:
-    with st.container(border=True, key="status_panel"):
-        st.subheader("Status pendaftaran" if registering else "Status kehadiran", anchor=False)
-        result = st.session_state.get("photo_result")
-        if result:
-            status, message, *details = result
-            if status == "review" and photo is not None:
-                st.warning(message)
-                if os.environ.get("ABSENSI_ADMIN_PIN"):
-                    with st.form("identity_review", clear_on_submit=True):
-                        st.markdown("**Verifikasi petugas**")
-                        st.write("Cocokkan identitas orang di depan kamera dengan kartu mahasiswa.")
-                        verified_nim = nim
-                        if not registering:
-                            verified_nim = st.text_input("NIM sesuai kartu mahasiswa", max_chars=40)
-                        pin = st.text_input("PIN petugas", type="password", max_chars=128)
-                        if st.form_submit_button("Konfirmasi identitas"):
-                            if not verified_nim.strip() or not pin:
-                                st.error("Isi NIM dan PIN petugas.")
-                            else:
-                                with st.spinner("Memeriksa verifikasi petugas…"):
-                                    st.session_state.photo_result = submit_photo(
-                                        photo.getvalue(), action, verified_nim.strip(), name, pin
-                                    )
-                                st.rerun()
-                else:
-                    st.info("Hubungi petugas. PIN petugas belum dikonfigurasi pada server.")
-            elif status != "review":
-                getattr(st, status)(message)
-            if details:
-                result_name, result_nim, *times = details
-                st.text(f"Nama  {result_name}\nNIM     {result_nim}")
-                if times:
-                    st.text(f"Waktu  {times[0]}")
-        elif registering and (not nim or not name):
-            st.info("Isi NIM dan nama lengkap untuk mendaftar.")
-        elif photo is not None:
-            st.info("Foto siap diperiksa.")
-        elif registering:
-            st.info("Ambil foto baru untuk melanjutkan pendaftaran.")
+# ---------------------------------------------------------------- rekap
+with tab_rekap:
+    st.write("Rekap kehadiran (khusus petugas).")
+    r1, r2 = st.columns(2)
+    rk_pin = r1.text_input("PIN petugas", type="password", key="rk_pin")
+    rk_date = r2.date_input("Tanggal", key="rk_date")
+    if st.button("Tampilkan rekap", key="rk_go"):
+        rr = call_worker({"action": "rekap", "pin": rk_pin, "tanggal": rk_date.strftime("%Y-%m-%d")}, [])
+        if rr.get("status") != "success":
+            show_result(rr)
         else:
-            st.info("Menunggu foto dari kamera.")
-
-    with st.container(border=True, key="instructions_panel"):
-        st.subheader("Sebelum mengambil foto", anchor=False)
-        st.markdown("""
-- Posisikan satu wajah di tengah kamera.
-- Hadap ke depan dengan pencahayaan yang cukup.
-""")
+            st.success(rr["message"])
+            rows = rr.get("rows", [])
+            if rows:
+                st.dataframe(rows, use_container_width=True, hide_index=True)
+                buf = io.StringIO()
+                w = csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
+                w.writeheader()
+                w.writerows(rows)
+                st.download_button("Unduh CSV", buf.getvalue().encode("utf-8"),
+                                   file_name=f"absensi_{rr['tanggal']}.csv", mime="text/csv")

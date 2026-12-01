@@ -1,0 +1,9 @@
+numpy
+opencv-python
+face_recognition
+matplotlib
+pillow
+streamlit
+# face_recognition membutuhkan dlib:
+#   Windows : pip install dlib-bin        (tanpa kompilasi)  lalu  pip install face_recognition_models
+#   Linux/macOS: pip install cmake dlib   (kompilasi, butuh beberapa menit)
