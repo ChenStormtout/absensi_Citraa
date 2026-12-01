@@ -160,11 +160,11 @@ def do_register(req, photos, rec, dataset_dir):
     for k, p in enumerate(photos, 1):
         b = load_bgr(p)
         if b is None:
-            return result("error", f"Foto {k} tidak bisa dibaca. Ambil ulang.")
+            return result("error", f"Foto {k} tidak bisa dibaca. Ambil ulang.", foto_ulang=k)
         imgs.append(b)
-    ok, msg, code = rec.check_enrollment(imgs, nim)
+    ok, msg, code, retake = rec.check_enrollment(imgs, nim)
     if not ok:
-        return result("warning", msg, kode=code)
+        return result("warning", msg, kode=code, foto_ulang=retake)
     folder = dataset_dir / f"{name}_{nim}"
     folder.mkdir(parents=True, exist_ok=True)
     for k, b in enumerate(imgs, 1):

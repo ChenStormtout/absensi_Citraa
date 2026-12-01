@@ -162,27 +162,36 @@ class Recognizer:
 
     # ------------------------------------------------------------ pendaftaran
     def check_enrollment(self, bgr_list, nim):
-        """Periksa foto pendaftaran. Mengembalikan (ok, pesan, kode)."""
+        """Kembalikan (ok, pesan, kode, nomor foto yang perlu diulang atau None)."""
         p = self.p
         embs = []
         for k, bgr in enumerate(bgr_list, 1):
             locs = self.locate(bgr)
             if len(locs) != 1:
-                return False, f"Foto {k}: harus tepat satu wajah terlihat.", "wajah"
+                return False, f"Foto {k}: harus tepat satu wajah terlihat.", "wajah", k
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
             q = face_quality(rgb, locs[0])
             probs = quality_problems(q, p, yaw_range=ENROLL_YAW)
             if probs:
-                return False, f"Foto {k}: {probs[0]}", "kualitas"
+                return False, f"Foto {k}: {probs[0]}", "kualitas", k
             a, _ = self.embed(bgr, locs[0])
             if a is None:
-                return False, f"Foto {k}: fitur wajah gagal diekstrak.", "wajah"
+                return False, f"Foto {k}: fitur wajah gagal diekstrak.", "wajah", k
             embs.append(a)
-        for i in range(len(embs)):
-            for j in range(i + 1, len(embs)):
-                if np.linalg.norm(embs[i] - embs[j]) > ENROLL_SAME_PERSON_MAX:
-                    return False, (f"Foto {i + 1} dan {j + 1} tampak berbeda orang atau berbeda jauh. "
-                                   "Ulangi dengan wajah yang sama dan cahaya yang konsisten."), "beda_orang"
+        mismatches = [
+            {i + 1, j + 1}
+            for i in range(len(embs))
+            for j in range(i + 1, len(embs))
+            if np.linalg.norm(embs[i] - embs[j]) > ENROLL_SAME_PERSON_MAX
+        ]
+        if mismatches:
+            outliers = set.intersection(*mismatches)
+            if len(outliers) == 1:
+                k = outliers.pop()
+                return False, f"Foto {k} tidak konsisten dengan dua foto lainnya. Ambil ulang foto itu.", "beda_orang", k
+            numbers = ", ".join(map(str, sorted(set.union(*mismatches))))
+            return False, (f"Foto {numbers} tidak konsisten. Pilih foto yang perlu diulang "
+                           "dan gunakan wajah yang sama."), "beda_orang", None
         if self.n_identities:
             for e in embs:
                 dists = np.linalg.norm(self.db_raw.encodings - e, axis=1)
@@ -191,5 +200,5 @@ class Recognizer:
                     other = self.db_raw.nims[j]
                     if other.casefold() != nim.casefold():
                         return False, (f"Wajah ini mirip dengan peserta terdaftar NIM {other}. "
-                                       "Periksa identitas sebelum mendaftarkan."), "mirip"
-        return True, "Foto pendaftaran memenuhi syarat.", "ok"
+                                       "Periksa identitas sebelum mendaftarkan."), "mirip", None
+        return True, "Foto pendaftaran memenuhi syarat.", "ok", None

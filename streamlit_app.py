@@ -26,8 +26,13 @@ st.set_page_config(page_title="Absensi Wajah", page_icon="🧑‍🎓", layout="
 
 
 def call_worker(request, photos):
-    if any(len(p) > MAX_PHOTO_BYTES for p in photos):
-        return {"status": "error", "message": "Foto terlalu besar. Ambil ulang dengan resolusi lebih kecil."}
+    for number, photo in enumerate(photos, 1):
+        if len(photo) > MAX_PHOTO_BYTES:
+            return {
+                "status": "error",
+                "message": f"Foto {number} terlalu besar. Ambil ulang dengan resolusi lebih kecil.",
+                "foto_ulang": number,
+            }
     req = dict(request, sizes=[len(p) for p in photos])
     try:
         proc = subprocess.run([sys.executable, str(WORKER)], input=json.dumps(req).encode() + b"\n" + b"".join(photos),
@@ -51,6 +56,21 @@ def show_result(r):
         c3.metric("Waktu", r.get("waktu", "-").split(" ")[-1])
 
 
+def clear_attendance():
+    st.session_state.pop("att_photo", None)
+    st.session_state.pop("att_result", None)
+
+
+def clear_registration():
+    for key in ("reg_photos", "reg_result", "reg_nim", "reg_name", "reg_pin"):
+        st.session_state.pop(key, None)
+
+
+def clear_page():
+    clear_attendance()
+    clear_registration()
+
+
 profile_name = os.environ.get("ABSENSI_PROFILE") or DEFAULT_PROFILE
 if profile_name not in APP_PROFILES:
     profile_name = DEFAULT_PROFILE
@@ -62,12 +82,18 @@ st.caption(f"Profil pengenalan: **{prof.name}** · threshold {prof.threshold:.2f
 if not os.environ.get("ABSENSI_ADMIN_PIN"):
     st.warning("PIN petugas belum diatur di server (ABSENSI_ADMIN_PIN). Pendaftaran dan rekap dinonaktifkan.")
 
-tab_att, tab_reg, tab_rekap = st.tabs(["Catat kehadiran", "Daftar wajah (petugas)", "Rekap"])
+page = st.radio(
+    "Halaman",
+    ["Catat kehadiran", "Daftar wajah (petugas)", "Rekap"],
+    horizontal=True,
+    label_visibility="collapsed",
+    on_change=clear_page,
+)
 
 # ----------------------------------------------------------------- absen
-with tab_att:
+if page == "Catat kehadiran":
     st.write("Hadap kamera dengan wajah lurus, cahaya cukup, dan hanya satu orang di dalam bingkai.")
-    photo = st.camera_input("Ambil foto wajah", key="att_cam")
+    photo = st.camera_input("Ambil foto wajah", key="att_cam", on_change=clear_attendance)
     if photo is not None and st.button("Catat kehadiran", type="primary", key="att_go"):
         with st.spinner("Memproses wajah..."):
             st.session_state.att_photo = photo.getvalue()
@@ -88,42 +114,54 @@ with tab_att:
                     st.rerun()
 
 # --------------------------------------------------------------- daftar
-with tab_reg:
+elif page == "Daftar wajah (petugas)":
     st.write(f"Pendaftaran memakai **{config.REG_PHOTOS} foto** (lurus, kiri, kanan) agar pengenalan lebih akurat. "
              "Hanya petugas yang dapat mendaftarkan wajah.")
     c1, c2, c3 = st.columns(3)
     reg_nim = c1.text_input("NIM", key="reg_nim")
     reg_name = c2.text_input("Nama", key="reg_name")
     reg_pin = c3.text_input("PIN petugas", type="password", key="reg_pin")
-    photos = st.session_state.setdefault("reg_photos", [])
-    step = len(photos)
-    if step < config.REG_PHOTOS:
+    photos = st.session_state.setdefault("reg_photos", [None] * config.REG_PHOTOS)
+    if len(photos) < config.REG_PHOTOS:
+        photos.extend([None] * (config.REG_PHOTOS - len(photos)))
+    step = next((index for index, photo in enumerate(photos) if photo is None), None)
+    reg_result = st.session_state.get("reg_result")
+    if reg_result:
+        show_result(reg_result)
+    if reg_result and reg_result.get("status") == "success":
+        st.button("Daftar peserta lain", on_click=clear_registration)
+    elif step is not None:
         st.subheader(f"Foto {step + 1} dari {config.REG_PHOTOS}: {REG_STEPS[step]}")
+        retained = [str(index) for index, photo in enumerate(photos, 1) if photo is not None]
+        if retained:
+            st.caption(f"Foto yang sudah diambil: {', '.join(retained)}.")
         shot = st.camera_input("Ambil foto", key=f"reg_cam_{step}")
         if shot is not None:
-            photos.append(shot.getvalue())
+            photos[step] = shot.getvalue()
+            st.session_state.pop("reg_result", None)
             st.rerun()
     else:
         cols = st.columns(config.REG_PHOTOS)
-        for col, p, label in zip(cols, photos, REG_STEPS):
-            col.image(p, caption=label)
-        b1, b2 = st.columns(2)
-        if b1.button("Daftarkan", type="primary", key="reg_go"):
+        for index, (col, photo, label) in enumerate(zip(cols, photos, REG_STEPS)):
+            col.image(photo, caption=label)
+            if col.button(f"Ambil ulang foto {index + 1}", key=f"reg_retake_{index}"):
+                photos[index] = None
+                st.session_state.pop("reg_result", None)
+                st.rerun()
+        if st.button("Daftarkan", type="primary", key="reg_go"):
             with st.spinner("Memeriksa kualitas foto dan mendaftarkan..."):
                 r = call_worker({"action": "register", "profile": profile_name, "nim": reg_nim,
                                  "name": reg_name, "pin": reg_pin}, photos)
             st.session_state.reg_result = r
             if r.get("status") == "success":
-                st.session_state.reg_photos = []
-        if b2.button("Ulangi foto", key="reg_reset"):
-            st.session_state.reg_photos = []
-            st.session_state.pop("reg_result", None)
+                st.session_state.pop("reg_photos", None)
+            retake = r.get("foto_ulang")
+            if retake is not None:
+                photos[retake - 1] = None
             st.rerun()
-    if st.session_state.get("reg_result"):
-        show_result(st.session_state.reg_result)
 
 # ---------------------------------------------------------------- rekap
-with tab_rekap:
+else:
     st.write("Rekap kehadiran (khusus petugas).")
     r1, r2 = st.columns(2)
     rk_pin = r1.text_input("PIN petugas", type="password", key="rk_pin")
