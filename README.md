@@ -8,9 +8,8 @@ Prototipe absensi berbasis wajah untuk Proyek Akhir Pengolahan Citra Digital
 ## 0. Aplikasi Streamlit (versi berbasis foto kamera browser)
 ```
 pip install -r requirements.txt
-set ABSENSI_ADMIN_PIN=123456              # Windows   (Linux/macOS: export ABSENSI_ADMIN_PIN=123456)
-set ABSENSI_PROFILE=ketat                 # opsional: standar | ketat (default) | sangat_ketat
-streamlit run streamlit_app.py
+$env:ABSENSI_ADMIN_PIN="123456"
+>> streamlit run streamlit_app.py
 ```
 Tiga tab: **Catat kehadiran**, **Daftar wajah (petugas)** (3 foto: lurus, kiri, kanan), dan **Rekap** (petugas, unduh CSV).
 Pemrosesan wajah berjalan di `worker.py` (subproses) sehingga crash dlib tidak menjatuhkan server.
