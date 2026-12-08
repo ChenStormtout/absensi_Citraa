@@ -93,7 +93,7 @@ class AbsensiDesktopApp:
 
         # State kamera & worker thread
         self.cap = None
-        self.running = False
+        self.running = True
         self.latest_frame = None
         self.frame_lock = threading.Lock()
         self.busy = False
@@ -107,18 +107,26 @@ class AbsensiDesktopApp:
         self.reg_mode = False
         self.reg_frames = []
 
-        # State pengenalan (dimuat di background agar UI langsung terbuka)
+        # State pengenalan (dimuat setelah mainloop berjalan)
         self.rec = None
         self.rec_lock = threading.Lock()
 
         self._setup_styles()
         self._build_ui()
-        self._load_recognizer_async()
         self._start_camera()
+        self.root.after(50, self._load_recognizer_async)
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ------------------------------------------------------------------ UI
+    def _safe_ui(self, fn):
+        if not self.running:
+            return
+        try:
+            self.root.after(0, fn)
+        except (RuntimeError, tk.TclError):
+            pass
+
     def _setup_styles(self):
         style = ttk.Style()
         style.theme_use("clam")
@@ -162,13 +170,25 @@ class AbsensiDesktopApp:
         cam_bar = tk.Frame(left_card, bg=BG_CARD)
         cam_bar.pack(fill="x", padx=12, pady=(10, 6))
 
-        tk.Label(cam_bar, text="Kamera Real-Time (Otomatis)", bg=BG_CARD, fg=TEXT_MAIN,
-                 font=("Segoe UI", 11, "bold")).pack(side="left")
+        tk.Label(
+            cam_bar,
+            text="Kamera Real-Time (Otomatis)",
+            bg=BG_CARD,
+            fg=TEXT_MAIN,
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="left")
 
-        tk.Label(cam_bar, text="Profil:", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)).pack(side="right", padx=(8, 4))
+        tk.Label(
+            cam_bar, text="Profil:", bg=BG_CARD, fg=TEXT_MUTED, font=("Segoe UI", 9)
+        ).pack(side="right", padx=(8, 4))
         self.var_profile = tk.StringVar(value=self.profile_name)
-        cb_prof = ttk.Combobox(cam_bar, textvariable=self.var_profile, values=list(APP_PROFILES),
-                               state="readonly", width=13)
+        cb_prof = ttk.Combobox(
+            cam_bar,
+            textvariable=self.var_profile,
+            values=list(APP_PROFILES),
+            state="readonly",
+            width=13,
+        )
         cb_prof.pack(side="right")
         cb_prof.bind("<<ComboboxSelected>>", self._on_profile_change)
 
@@ -231,8 +251,15 @@ class AbsensiDesktopApp:
         btn_row = tk.Frame(parent, bg=BG_CARD)
         btn_row.pack(fill="x", padx=12, pady=(4, 12))
         tk.Button(
-            btn_row, text="Muat Ulang Tabel", command=self._refresh_today_table,
-            bg="#E9F2EC", fg=TEXT_MAIN, relief="flat", padx=10, pady=6, font=("Segoe UI", 9, "bold")
+            btn_row,
+            text="Muat Ulang Tabel",
+            command=self._refresh_today_table,
+            bg="#E9F2EC",
+            fg=TEXT_MAIN,
+            relief="flat",
+            padx=10,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
 
         self._refresh_today_table()
@@ -256,11 +283,15 @@ class AbsensiDesktopApp:
             justify="left",
         ).pack(anchor="w", padx=14, pady=(0, 10))
 
-        tk.Label(parent, text="NIM (Angka):", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=14)
+        tk.Label(
+            parent, text="NIM (Angka):", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 9, "bold")
+        ).pack(anchor="w", padx=14)
         self.ent_nim = tk.Entry(parent, font=("Segoe UI", 10))
         self.ent_nim.pack(fill="x", padx=14, pady=(2, 8))
 
-        tk.Label(parent, text="Nama Lengkap:", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=14)
+        tk.Label(
+            parent, text="Nama Lengkap:", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 9, "bold")
+        ).pack(anchor="w", padx=14)
         self.ent_name = tk.Entry(parent, font=("Segoe UI", 10))
         self.ent_name.pack(fill="x", padx=14, pady=(2, 12))
 
@@ -321,14 +352,23 @@ class AbsensiDesktopApp:
         top = tk.Frame(parent, bg=BG_CARD)
         top.pack(fill="x", padx=12, pady=(12, 6))
 
-        tk.Label(top, text="Tanggal (YYYY-MM-DD):", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(
+            top, text="Tanggal (YYYY-MM-DD):", bg=BG_CARD, fg=TEXT_MAIN, font=("Segoe UI", 9)
+        ).pack(side="left")
         self.ent_date = tk.Entry(top, width=12, font=("Segoe UI", 9))
         self.ent_date.insert(0, datetime.now().strftime("%Y-%m-%d"))
         self.ent_date.pack(side="left", padx=6)
 
         tk.Button(
-            top, text="Filter", command=self._load_rekap,
-            bg=ACCENT, fg="white", relief="flat", padx=10, pady=3, font=("Segoe UI", 9, "bold")
+            top,
+            text="Filter",
+            command=self._load_rekap,
+            bg=ACCENT,
+            fg="white",
+            relief="flat",
+            padx=10,
+            pady=3,
+            font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
 
         cols = ("nim", "nama", "waktu", "status")
@@ -339,8 +379,14 @@ class AbsensiDesktopApp:
         self.tree_rekap.pack(fill="both", expand=True, padx=12, pady=6)
 
         tk.Button(
-            parent, text="Ekspor / Simpan Salinan CSV", command=self._export_csv,
-            bg="#E9F2EC", fg=TEXT_MAIN, relief="flat", pady=7, font=("Segoe UI", 9, "bold")
+            parent,
+            text="Ekspor / Simpan Salinan CSV",
+            command=self._export_csv,
+            bg="#E9F2EC",
+            fg=TEXT_MAIN,
+            relief="flat",
+            pady=7,
+            font=("Segoe UI", 9, "bold"),
         ).pack(fill="x", padx=12, pady=(2, 12))
 
         self._load_rekap()
@@ -348,12 +394,17 @@ class AbsensiDesktopApp:
     # --------------------------------------------------------- Recognizer
     def _load_recognizer_async(self):
         def worker():
-            rec = Recognizer(config.DATASET_DIR, self.profile_name, use_cache=True)
-            with self.rec_lock:
-                self.rec = rec
-            self.root.after(0, lambda: self.lbl_db_info.config(
-                text=f"Profil: {rec.p.name} | Terdaftar: {rec.n_identities} identitas ({len(rec.db_raw)} foto)"
-            ))
+            try:
+                rec = Recognizer(config.DATASET_DIR, self.profile_name, use_cache=True)
+                with self.rec_lock:
+                    self.rec = rec
+                self._safe_ui(
+                    lambda: self.lbl_db_info.config(
+                        text=f"Profil: {rec.p.name} | Terdaftar: {rec.n_identities} identitas ({len(rec.db_raw)} foto)"
+                    )
+                )
+            except Exception as exc:
+                self._safe_ui(lambda: self.lbl_db_info.config(text=f"Gagal memuat model: {exc}"))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -365,13 +416,19 @@ class AbsensiDesktopApp:
 
     # ------------------------------------------------------------ Kamera
     def _start_camera(self):
-        self.cap = cv2.VideoCapture(config.CAMERA_INDEX)
+        backend = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
+        self.cap = cv2.VideoCapture(config.CAMERA_INDEX, backend)
+        if not self.cap.isOpened():
+            self.cap = cv2.VideoCapture(config.CAMERA_INDEX)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_WIDTH)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_HEIGHT)
         if not self.cap.isOpened():
-            self.banner.config(text="Kamera tidak dapat dibuka. Periksa koneksi webcam.", bg="#FADBD8", fg=BAD_COLOR)
+            self.banner.config(
+                text="Kamera tidak dapat dibuka. Periksa koneksi webcam.",
+                bg="#FADBD8",
+                fg=BAD_COLOR,
+            )
             return
-        self.running = True
         self._update_loop()
 
     def _update_loop(self):
@@ -386,7 +443,9 @@ class AbsensiDesktopApp:
             # Jalankan inferensi di background thread agar GUI tetap mulus 30 FPS
             if not self.reg_mode and not self.busy and self.rec is not None:
                 self.busy = True
-                threading.Thread(target=self._process_frame_worker, args=(frame.copy(),), daemon=True).start()
+                threading.Thread(
+                    target=self._process_frame_worker, args=(frame.copy(),), daemon=True
+                ).start()
 
             view = self._draw_hud(frame.copy())
             rgb = cv2.cvtColor(view, cv2.COLOR_BGR2RGB)
@@ -426,15 +485,15 @@ class AbsensiDesktopApp:
             if d.accepted and self.confirmer.confirmed(d.nim):
                 created = self.attendance.mark(d.name, d.nim)
                 if created:
-                    self.root.after(0, self._refresh_today_table)
-                    self.root.after(0, self._load_rekap)
+                    self._safe_ui(self._refresh_today_table)
+                    self._safe_ui(self._load_rekap)
 
-            self.root.after(0, lambda: self._update_banner(d))
+            self._safe_ui(lambda: self._update_banner(d))
         finally:
             self.busy = False
 
     def _update_banner(self, d):
-        if self.reg_mode:
+        if not self.running or self.reg_mode:
             return
         if d.accepted:
             cnt = self.confirmer.count(d.nim)
@@ -452,7 +511,11 @@ class AbsensiDesktopApp:
                     fg="#7D6608",
                 )
         elif d.status == "tidak_ada_wajah":
-            self.banner.config(text="Hadapkan wajah ke kamera untuk absensi otomatis.", bg="#E9F2EC", fg=TEXT_MAIN)
+            self.banner.config(
+                text="Hadapkan wajah ke kamera untuk absensi otomatis.",
+                bg="#E9F2EC",
+                fg=TEXT_MAIN,
+            )
         else:
             self.banner.config(text=f"{d.message}", bg="#FADBD8", fg=BAD_COLOR)
 
@@ -465,7 +528,9 @@ class AbsensiDesktopApp:
         if self.reg_mode:
             step_idx = min(len(self.reg_frames), len(REG_TIPS) - 1)
             cv2.rectangle(frame, (0, 0), (frame.shape[1], 38), (30, 126, 72), cv2.FILLED)
-            cv2.putText(frame, REG_TIPS[step_idx], (12, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (255, 255, 255), 2)
+            cv2.putText(
+                frame, REG_TIPS[step_idx], (12, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (255, 255, 255), 2
+            )
             return frame
 
         d = self.last_decision
@@ -483,7 +548,9 @@ class AbsensiDesktopApp:
 
             cv2.rectangle(frame, (l, t), (r, b), color, 2)
             y_lbl = max(24, t - 10)
-            cv2.putText(frame, label, (l, y_lbl), cv2.FONT_HERSHEY_DUPLEX, 0.65, color, 2, cv2.LINE_AA)
+            cv2.putText(
+                frame, label, (l, y_lbl), cv2.FONT_HERSHEY_DUPLEX, 0.65, color, 2, cv2.LINE_AA
+            )
 
         cv2.putText(
             frame,
@@ -514,8 +581,11 @@ class AbsensiDesktopApp:
         self.btn_reg_snap.config(state="normal")
         self.btn_reg_cancel.config(state="normal")
         self.lbl_reg_step.config(text=REG_TIPS[0], bg="#FCF3CF")
-        self.banner.config(text="MODE PENDAFTARAN AKTIF — Tekan Spasi atau tombol 'Ambil Pose Berikutnya'",
-                           bg="#FCF3CF", fg="#7D6608")
+        self.banner.config(
+            text="MODE PENDAFTARAN AKTIF — Tekan Spasi atau tombol 'Ambil Pose Berikutnya'",
+            bg="#FCF3CF",
+            fg="#7D6608",
+        )
 
     def _capture_reg_pose(self):
         if not self.reg_mode:
@@ -539,9 +609,16 @@ class AbsensiDesktopApp:
 
         def save_worker():
             with self.rec_lock:
-                ok, msg, _ = self.rec.check_enrollment(self.reg_frames, nim)
+                rec = self.rec
+            if rec is None:
+                self._safe_ui(
+                    lambda: self._finish_registration(False, "Model masih dimuat, silakan coba sebentar lagi.")
+                )
+                return
+
+            ok, msg, *_ = rec.check_enrollment(self.reg_frames, nim)
             if not ok:
-                self.root.after(0, lambda: self._finish_registration(False, msg))
+                self._safe_ui(lambda: self._finish_registration(False, msg))
                 return
 
             folder = config.DATASET_DIR / f"{name}_{nim}"
@@ -554,7 +631,7 @@ class AbsensiDesktopApp:
             new_rec = Recognizer(config.DATASET_DIR, self.profile_name, use_cache=True)
             with self.rec_lock:
                 self.rec = new_rec
-            self.root.after(0, lambda: self._finish_registration(True, f"Berhasil mendaftarkan {name} ({nim})!"))
+            self._safe_ui(lambda: self._finish_registration(True, f"Berhasil mendaftarkan {name} ({nim})!"))
 
         threading.Thread(target=save_worker, daemon=True).start()
 
@@ -563,9 +640,12 @@ class AbsensiDesktopApp:
         if success:
             self.ent_nim.delete(0, tk.END)
             self.ent_name.delete(0, tk.END)
-            self.lbl_db_info.config(
-                text=f"Profil: {self.rec.p.name} | Terdaftar: {self.rec.n_identities} identitas ({len(self.rec.db_raw)} foto)"
-            )
+            with self.rec_lock:
+                rec = self.rec
+            if rec is not None:
+                self.lbl_db_info.config(
+                    text=f"Profil: {rec.p.name} | Terdaftar: {rec.n_identities} identitas ({len(rec.db_raw)} foto)"
+                )
             messagebox.showinfo("Pendaftaran Berhasil", message)
         else:
             messagebox.showwarning("Pendaftaran Ditolak", message)
@@ -588,7 +668,9 @@ class AbsensiDesktopApp:
         with open(config.ATTENDANCE_FILE, newline="", encoding="utf-8") as f:
             rows = [r for r in csv.DictReader(f) if (r.get("WAKTU") or "").startswith(today)]
         for r in reversed(rows):
-            self.tree_today.insert("", "end", values=(r.get("NIM"), r.get("NAMA"), (r.get("WAKTU") or "")[-8:]))
+            self.tree_today.insert(
+                "", "end", values=(r.get("NIM"), r.get("NAMA"), (r.get("WAKTU") or "")[-8:])
+            )
 
     def _load_rekap(self):
         for item in self.tree_rekap.get_children():
@@ -600,7 +682,8 @@ class AbsensiDesktopApp:
             for r in csv.DictReader(f):
                 if not day or (r.get("WAKTU") or "").startswith(day):
                     self.tree_rekap.insert(
-                        "", "end",
+                        "",
+                        "end",
                         values=(r.get("NIM"), r.get("NAMA"), (r.get("WAKTU") or "")[-8:], r.get("STATUS")),
                     )
 
