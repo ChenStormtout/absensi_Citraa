@@ -1,9 +1,10 @@
 numpy
-opencv-python
+opencv-python>=4.8,<5
 face_recognition
 matplotlib
 pillow
 streamlit
+streamlit-webrtc
 # face_recognition membutuhkan dlib:
 #   Windows : pip install dlib-bin        (tanpa kompilasi)  lalu  pip install face_recognition_models
 #   Linux/macOS: pip install cmake dlib   (kompilasi, butuh beberapa menit)

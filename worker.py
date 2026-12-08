@@ -36,7 +36,12 @@ def verify_pin(pin):
 
     admin = os.environ.get("ABSENSI_ADMIN_PIN")
     if not admin:
-        return False, "PIN petugas belum dikonfigurasi di server (set variabel lingkungan ABSENSI_ADMIN_PIN)."
+        pin_file = config.BASE_DIR / "admin_pin.txt"
+        if pin_file.exists():
+            admin = pin_file.read_text(encoding="utf-8").strip()
+    if not admin:
+        return False, ("PIN petugas belum dikonfigurasi. Set variabel lingkungan ABSENSI_ADMIN_PIN, "
+                       "atau tulis PIN pada berkas admin_pin.txt di folder proyek.")
     config.DATA_DIR.mkdir(exist_ok=True)
     path = config.DATA_DIR / "pin_attempts.json"
     with file_lock(path):
@@ -98,31 +103,64 @@ def result(status, message, **extra):
 
 # --------------------------------------------------------------------- aksi
 def do_attend(req, photos, rec):
+    """Satu atau beberapa frame. Bila >= 3 frame: identitas harus diterima pada minimal 2 frame
+    dan tidak boleh ada frame yang diterima sebagai identitas lain (suara mayoritas)."""
+    from collections import Counter
+
     import config
-    from attendance import AttendanceLog, ensure_csv
+    from attendance import AttendanceLog
 
-    bgr = load_bgr(photos[0])
-    if bgr is None:
+    bgrs = [load_bgr(p) for p in photos]
+    bgrs = [b for b in bgrs if b is not None]
+    if not bgrs:
         return result("error", "Foto tidak bisa dibaca. Ambil foto baru.")
-    d = rec.recognize(bgr)
-    log_decision(d.status, d.nim, d.score, d.margin, rec.p.name)
+    ds = [rec.recognize(b) for b in bgrs]
+    need = 2 if len(ds) >= 3 else 1
+    oks = [d for d in ds if d.status == "ok"]
+    amb = [d for d in ds if d.status == "ambigu"]
+    finite = lambda v: v is not None and math.isfinite(v)
 
-    nim, name = d.nim, d.name
-    if d.status == "ambigu":
+    chosen, review_cands = None, None
+    if oks:
+        votes = Counter(d.nim for d in oks)
+        top, cnt = votes.most_common(1)[0]
+        if len(votes) > 1:                                   # frame berbeda menerima identitas berbeda
+            review_cands = sorted(votes)
+        elif cnt >= need and not amb:
+            chosen = min((d for d in oks), key=lambda d: d.score)
+        elif cnt >= need and amb:                            # sebagian frame ambigu: perlakukan sebagai ambigu
+            review_cands = sorted({top} | {c for d in amb for c in d.candidates})
+        else:
+            log_decision("tidak_konsisten", top, min(d.score for d in oks), None, rec.p.name)
+            return result("warning", "Wajah belum konsisten pada beberapa frame. Tahan posisi dan ulangi.", kode="tidak_konsisten")
+    elif amb:
+        review_cands = sorted({c for d in amb for c in d.candidates})
+
+    if chosen is None and review_cands is None:
+        pick = Counter(d.status for d in ds).most_common(1)[0][0]
+        d0 = next(d for d in ds if d.status == pick)
+        log_decision(d0.status, "", d0.score, d0.margin, rec.p.name)
+        return result("warning", d0.message, kode=d0.status)
+
+    if chosen is not None:
+        d = chosen
+        log_decision("ok", d.nim, d.score, d.margin, rec.p.name)
+        nim, name = d.nim, d.name
+    else:
+        log_decision("ambigu", "", None, None, rec.p.name)
         pin = req.get("pin", "")
+        msg = "Ada lebih dari satu identitas yang mirip. Petugas perlu memeriksa identitas."
         if not pin:
-            return result("review", d.message, candidates=len(d.candidates))
-        ok, msg = verify_pin(pin)
+            return result("review", msg, candidates=len(review_cands))
+        ok, vmsg = verify_pin(pin)
         if not ok:
-            return result("review", msg, candidates=len(d.candidates))
-        chosen = req.get("nim", "").strip()
-        match = [c for c in d.candidates if c.casefold() == chosen.casefold()]
-        if not match:
-            return result("review", "NIM yang dimasukkan tidak cocok dengan kandidat wajah.", candidates=len(d.candidates))
-        nim = match[0]
+            return result("review", vmsg, candidates=len(review_cands))
+        sel = [c for c in review_cands if c.casefold() == req.get("nim", "").strip().casefold()]
+        if not sel:
+            return result("review", "NIM yang dimasukkan tidak cocok dengan kandidat wajah.", candidates=len(review_cands))
+        nim = sel[0]
         name = rec.db_raw.id_names[nim]
-    elif d.status != "ok":
-        return result("warning", d.message, kode=d.status)
+        d = None
 
     log = AttendanceLog(config.ATTENDANCE_FILE)
     created = log.mark(name, nim)
@@ -130,8 +168,8 @@ def do_attend(req, photos, rec):
     return result("success" if created else "info",
                   "Kehadiran berhasil dicatat." if created else "Kehadiran hari ini sudah tercatat.",
                   name=name, nim=nim, waktu=ts,
-                  skor=None if not math.isfinite(d.score) else round(d.score, 3),
-                  margin=None if not math.isfinite(d.margin) else round(d.margin, 3))
+                  skor=round(d.score, 3) if d and finite(d.score) else None,
+                  margin=round(d.margin, 3) if d and finite(d.margin) else None, frames=len(ds))
 
 
 def do_register(req, photos, rec, dataset_dir):
